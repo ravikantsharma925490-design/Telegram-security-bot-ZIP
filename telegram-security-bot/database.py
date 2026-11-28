@@ -8,6 +8,7 @@ mein kuch badalne ki zaroorat na pade.
  
 import time
 from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
  
 from config import MONGO_URI, MONGO_DB_NAME, DEFAULT_WARNING_LIMIT, DEFAULT_MUTE_DURATION, DEFAULT_BLOCK_DURATION, DEFAULT_REQUIRED_CHANNEL, DEFAULT_REQUIRED_GROUP
  
@@ -33,15 +34,16 @@ DEFAULT_GROUP = {
     "log_chat_id": 0,
     "auto_accept_requests": 1,
     "block_bot_add": 0,
-    "daily_tag": 1,
+    # Daily Tag ke 5 slot: shuru mein sab OFF. Owner/admin /settings se khud ON karta hai.
+    "daily_tag": 0,
     "tag_time": "06:00",
-    "daily_tag_afternoon": 1,
+    "daily_tag_afternoon": 0,
     "tag_time_afternoon": "12:00",
-    "daily_tag_evening": 1,
+    "daily_tag_evening": 0,
     "tag_time_evening": "18:00",
-    "daily_tag_night": 1,
+    "daily_tag_night": 0,
     "tag_time_night": "22:00",
-    "daily_tag_midnight": 1,
+    "daily_tag_midnight": 0,
     "tag_time_midnight": "00:00",
     "setup_done": 0,
 }
@@ -66,6 +68,24 @@ def init_db():
     _db.group_users.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
     _db.group_users.create_index([("chat_id", 1), ("username", 1)])
     _db.bot_users.create_index("user_id", unique=True)
+
+    _migrate_daily_tag_default_off()
+
+
+DAILY_TAG_ON_FIELDS = (
+    "daily_tag", "daily_tag_afternoon", "daily_tag_evening", "daily_tag_night", "daily_tag_midnight",
+)
+
+
+def _migrate_daily_tag_default_off():
+    """Sirf EK baar: saare purane groups ke 5 Daily Tag slot OFF kar deta hai.
+    Marker pehle atomically insert hota hai, isliye ye dobara kabhi nahi chalta
+    (admin ne baad mein jo slot ON kiya wo OFF nahi hoga)."""
+    try:
+        _db.meta.insert_one({"_id": "daily_tag_default_off_v1", "at": time.time()})
+    except DuplicateKeyError:
+        return  # pehle ho chuka hai
+    _db.groups.update_many({}, {"$set": {f: 0 for f in DAILY_TAG_ON_FIELDS}})
  
  
  
@@ -243,14 +263,13 @@ def list_group_users_after(chat_id, last_user_id, limit):
  
  
 def list_daily_tag_groups():
-    """Saare real groups (Daily Tag ke ON/OFF aur time ke fields ke saath). Slot ON hai ya nahi, ye daily_tag.py dekhta hai
-    (field na ho to default ON maana jata hai)."""
-    proj = {"chat_id": 1}
-    for f in ("daily_tag", "tag_time"):
-        proj[f] = 1
+    """Saare real groups (Daily Tag ke ON/OFF, time aur 'kab ON kiya' ke fields ke saath). Slot ON hai ya nahi, ye
+    daily_tag.py dekhta hai (field na ho to OFF maana jata hai)."""
+    proj = {"chat_id": 1, "daily_tag": 1, "tag_time": 1, "tag_on_at_morning": 1}
     for slot in ("afternoon", "evening", "night", "midnight"):
         proj[f"daily_tag_{slot}"] = 1
         proj[f"tag_time_{slot}"] = 1
+        proj[f"tag_on_at_{slot}"] = 1
     return list(_db.groups.find({"chat_id": {"$lt": 0}}, proj))
  
  
