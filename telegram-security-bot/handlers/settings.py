@@ -3,6 +3,8 @@ Settings handler — /settings command. Sirf owner/authorized admin use kar sakt
 Inline buttons se features ON/OFF kar sakte hain.
 """
  
+import time
+
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
@@ -78,10 +80,21 @@ async def settings_toggle_callback(update: Update, context: ContextTypes.DEFAULT
         return
  
     field = query.data.replace("toggle_", "")
-    db.toggle_group_setting(chat.id, field)
+    new_val = db.toggle_group_setting(chat.id, field)
+
+    # Daily Tag slot ON kiya to "kab ON kiya" save karo: tag turant nahi, slot ke apne time par hi hoga
+    from handlers.daily_tag import SLOTS, format_12h
+    slot_key = next((k for k, s in SLOTS.items() if s["on"] == field), None)
+    answer = "✅ Updated"
+    if slot_key and new_val:
+        db.update_group(chat.id, **{SLOTS[slot_key]["on_at"]: time.time()})
+        slot = SLOTS[slot_key]
+        t_text = format_12h(db.get_group(chat.id).get(slot["time"]) or slot["default"])
+        answer = f"✅ ON. Tag sirf {t_text} (IST) ke time par hoga, abhi nahi."
+
     group = db.get_group(chat.id)
     await query.edit_message_reply_markup(reply_markup=_settings_keyboard(group))
-    await query.answer("✅ Updated")
+    await query.answer(answer)
  
  
 async def settings_close_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
