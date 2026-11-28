@@ -1,11 +1,13 @@
 """
 Daily Tag — roz fixed time par group ke saare (saved) members ko 5-5 ke message mein tag karta hai.
  
-5 slots (sab default ON, time India time / IST mein):
+5 slots (sab default OFF - owner/admin /settings se khud ON karta hai, time India time / IST mein):
     🌅 Morning   6:00 AM     ☀️ Afternoon 12:00 PM     🌆 Evening 6:00 PM
     🌙 Night    10:00 PM     🌌 Midnight  12:00 AM
  
 - /settings mein har slot ka alag ON/OFF button (sirf owner / admins).
+- Slot ON karte hi tag turant nahi hota: sirf slot ke apne time par hota hai. Agar ON karne se pehle us din ka slot time nikal
+  chuka ho to agle din ke time se shuru hota hai (ON karne ka time tag_on_at_<slot> mein save hota hai).
 - Time badalne ke liye:  /settagtime night 11:00 PM   (slot ka naam na likho to Morning ka time badlega)
 - Bot khud time nahi dekhta — bahar se cron (cron-job.org) har minute ye URL bulata hai:
       https://<tumhara-vercel-domain>/api/daily-tag?key=<WEBHOOK_SECRET>
@@ -45,22 +47,27 @@ MAX_PARALLEL_GROUPS = 8    # ek saath itne (group, slot) kaam
 DESIGN_LINE = "꧁𓊈𒆜🦚ཞ།ધે ཞ།ધે🦚𒆜𓊉꧂"
 SLOTS = {
     "morning": {
+        "on_at": "tag_on_at_morning",
         "label": "🌅 Morning", "on": "daily_tag", "time": "tag_time", "default": "06:00",
         "title": "♡᭄ꦿGOOD MORNING ♡", "line": "ONLINE AAO, KAHAN HO SAB LOG?",
     },
     "afternoon": {
+        "on_at": "tag_on_at_afternoon",
         "label": "☀️ Afternoon", "on": "daily_tag_afternoon", "time": "tag_time_afternoon", "default": "12:00",
         "title": "GOOD AFTERNOON ☀️", "line": "ONLINE AAO, KAHAN HO SAB LOG?",
     },
     "evening": {
+        "on_at": "tag_on_at_evening",
         "label": "🌆 Evening", "on": "daily_tag_evening", "time": "tag_time_evening", "default": "18:00",
         "title": "GOOD EVENING 🌆", "line": "ONLINE AAO, KAHAN HO SAB LOG?",
     },
     "night": {
+        "on_at": "tag_on_at_night",
         "label": "🌙 Night", "on": "daily_tag_night", "time": "tag_time_night", "default": "22:00",
         "title": "GOOD NIGHT 🌙", "line": "SO JAO SAB LOG, KAL MILTE HAIN!",
     },
     "midnight": {
+        "on_at": "tag_on_at_midnight",
         "label": "🌌 Midnight", "on": "daily_tag_midnight", "time": "tag_time_midnight", "default": "00:00",
         "title": "MIDNIGHT 🌌", "line": "ABHI TAK JAAG RAHE HO? ONLINE AAO!",
     },
@@ -75,7 +82,15 @@ def slot_header(slot: str) -> str:
  
  
 def slot_is_on(group: dict, slot: str) -> bool:
-    return bool(group.get(SLOTS[slot]["on"], 1))  # field na ho to default ON
+    return bool(group.get(SLOTS[slot]["on"], 0))  # field na ho to default OFF
+
+
+def slot_enabled_at(group: dict, slot: str) -> float:
+    """Admin ne ye slot kab ON kiya (epoch seconds). Field na ho to 0 (purani setting)."""
+    try:
+        return float(group.get(SLOTS[slot]["on_at"]) or 0)
+    except (TypeError, ValueError):
+        return 0.0
  
  
 def slot_time(group: dict, slot: str) -> str:
@@ -91,6 +106,13 @@ def _now_ist():
 def _to_minutes(hhmm: str) -> int:
     h, m = hhmm.split(":")
     return int(h) * 60 + int(m)
+
+
+def _slot_start_ts(slot_date: str, hhmm: str) -> float:
+    """Us din (slot_date, IST) ke slot time ka epoch timestamp."""
+    h, m = hhmm.split(":")
+    d = datetime.strptime(slot_date, "%Y-%m-%d").replace(hour=int(h), minute=int(m), tzinfo=IST)
+    return d.timestamp()
  
  
 def format_12h(hhmm: str) -> str:
@@ -291,6 +313,7 @@ async def run_daily_tag(bot):
     due = []
     done = 0
     slots_on = 0
+    waiting = 0  # ON hain, par ON karne ke baad ka slot time abhi aana baaki hai (turant tag nahi hota)
     for g in groups:
         chat_id = g["chat_id"]
         for slot in SLOT_ORDER:
@@ -298,13 +321,21 @@ async def run_daily_tag(bot):
                 continue
             slots_on += 1
             try:
-                start_min = _to_minutes(slot_time(g, slot))
+                start_hhmm = slot_time(g, slot)
+                start_min = _to_minutes(start_hhmm)
             except Exception:
-                start_min = _to_minutes(SLOTS[slot]["default"])
+                start_hhmm = SLOTS[slot]["default"]
+                start_min = _to_minutes(start_hhmm)
  
             # Slot ki "date": raat ke slot ka tag aadhi raat ke baad bhi usi slot ka maana jata hai
             slot_date = today if now_min >= start_min else yesterday
             elapsed = (now_min - start_min) % 1440
+
+            # Admin ne slot ON kiya ho us din ke slot time ke BAAD, to is baar tag nahi hoga (agle din ke time se shuru).
+            # Beech mein OFF -> ON karne par bhi yahi rule lagta hai.
+            if slot_enabled_at(g, slot) > _slot_start_ts(slot_date, start_hhmm):
+                waiting += 1
+                continue
  
             st = states.get(f"{chat_id}:{slot}")
             same_day = bool(st) and st.get("date") == slot_date
@@ -336,7 +367,7 @@ async def run_daily_tag(bot):
         await asyncio.gather(*[_one(c, s, d) for c, s, d in due])
     return {
         "ist": now.strftime("%H:%M"), "date": today,
-        "groups": len(groups), "slots_on": slots_on, "done_today": done, "due": len(due),
+        "groups": len(groups), "slots_on": slots_on, "waiting_next_time": waiting, "done_today": done, "due": len(due),
         **summary, "seconds": round(time.time() - started, 1),
     }
  
