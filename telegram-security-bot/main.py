@@ -23,7 +23,7 @@ from config import BOT_TOKEN
  
 from handlers.setup import start_command, help_command, rules_command, get_file_id_command
 from handlers.settings import settings_command, settings_toggle_callback, settings_close_callback, setlanguage_command, setlanguage_callback, setchannel_command, setgroup_command, setlogchat_command
-from handlers.admin import add_admin_command, remove_admin_command, ban_command, unban_command, mute_command, unmute_command, warn_command, delete_command
+from handlers.admin import add_admin_command, remove_admin_command, ban_command, unban_command, mute_command, unmute_command, warn_command, delete_command, remove_warning_callback, warning_status_callback
 from handlers.welcome import auto_accept_join_request, welcome_new_member, member_left, chat_member_update, bot_added_to_group, language_callback, language_command
 from handlers.force_join import force_join_check, verify_callback
 from handlers.moderation import moderation_check
@@ -194,6 +194,8 @@ def build_application():
  
     # Callback buttons
     app.add_handler(CallbackQueryHandler(broadcast_callback, pattern="^bc_(send|cancel|continue)$"))
+    app.add_handler(CallbackQueryHandler(remove_warning_callback, pattern="^rmwarn:"))
+    app.add_handler(CallbackQueryHandler(warning_status_callback, pattern="^wstat:"))
     app.add_handler(CallbackQueryHandler(settings_toggle_callback, pattern="^toggle_"))
     app.add_handler(CallbackQueryHandler(settings_close_callback, pattern="^close_settings$"))
     app.add_handler(CallbackQueryHandler(language_callback, pattern="^setlang_"))
