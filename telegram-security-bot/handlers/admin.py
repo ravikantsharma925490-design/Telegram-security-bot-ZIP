@@ -4,9 +4,10 @@ aur unauthorized ban/kick/mute/command attempts se protection.
 """
  
 import html
+import re
 import time
  
-from telegram import Update, ChatPermissions
+from telegram import Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
  
@@ -422,6 +423,95 @@ def _warning_text(context, target, warned_by, reason, count, limit):
     )
  
  
+def _warning_bar(count, limit):
+    """🟥🟥🟥⬜⬜ 3/5"""
+    count = max(0, min(count, limit))
+    return "🟥" * count + "⬜" * (limit - count) + f" {count}/{limit}"
+
+
+def _warning_keyboard(target_id, count, limit):
+    """Warning ke neeche 2 buttons: [🗑 Remove] [🟥🟥🟥⬜⬜ 3/5]"""
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🗑 Remove", callback_data=f"rmwarn:{target_id}"),
+        InlineKeyboardButton(_warning_bar(count, limit), callback_data=f"wstat:{target_id}"),
+    ]])
+
+
+async def warning_status_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Progress bar wale button par popup: kitni warnings hain."""
+    query = update.callback_query
+    chat = query.message.chat if query.message else None
+    try:
+        target_id = int(query.data.split(":", 1)[1])
+    except Exception:
+        await query.answer()
+        return
+    count = db.get_warning_count(chat.id, target_id) if chat else 0
+    await query.answer(f"{count} of {DEFAULT_WARNING_LIMIT} warnings used.", show_alert=False)
+
+
+async def remove_warning_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """🗑 Remove button: sirf owner/admins. Har dabane par ek warning kam."""
+    query = update.callback_query
+    message = query.message
+    if message is None:
+        await query.answer()
+        return
+    chat = message.chat
+    user = query.from_user
+    limit = DEFAULT_WARNING_LIMIT
+
+    if not await is_authorized_admin(chat.id, user.id, context=context):
+        await query.answer("Only admins can remove warnings.", show_alert=True)
+        return
+
+    try:
+        target_id = int(query.data.split(":", 1)[1])
+    except Exception:
+        await query.answer()
+        return
+
+    new_count = db.remove_warning(chat.id, target_id)
+    if new_count is None:
+        await query.answer("No warnings left for this user.", show_alert=True)
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
+
+    # Message ka purana HTML lekar sirf Strikes + last line badlo
+    is_photo = bool(message.photo)
+    old_html = (message.caption_html if is_photo else message.text_html) or ""
+    new_html = re.sub(r"\n\n(?:♻️|✅) .*\Z", "", old_html, flags=re.S)
+    new_html = re.sub(r"<code>\[\d+/\d+\]</code>", f"<code>[{new_count}/{limit}]</code>", new_html, count=1)
+    by_link = _user_link(user.id, user.full_name)
+    if new_count == 0:
+        new_html += f"\n\n✅ All warnings removed by {by_link}"
+        markup = None
+    else:
+        new_html += f"\n\n♻️ Warning removed by {by_link}"
+        markup = _warning_keyboard(target_id, new_count, limit)
+
+    try:
+        if is_photo:
+            await query.edit_message_caption(caption=new_html, parse_mode=ParseMode.HTML, reply_markup=markup)
+        else:
+            await query.edit_message_text(new_html, parse_mode=ParseMode.HTML, reply_markup=markup)
+    except Exception as e:
+        if "not modified" not in str(e).lower():
+            logger.warning("remove_warning edit failed in chat %s: %s", chat.id, e)
+
+    await query.answer(f"Warning removed ✅ ({new_count}/{limit})")
+
+    try:
+        tm = await context.bot.get_chat_member(chat.id, target_id)
+        tname = tm.user.full_name
+    except Exception:
+        tname = f"user {target_id}"
+    await send_log(context, chat.id, f"♻️ Warning removed from {tname} by {user.full_name} ({new_count}/{limit})")
+
+
 async def _issue_warning(update: Update, context: ContextTypes.DEFAULT_TYPE, target, reason, warned_by=None):
     """
     Central warning function — moderation.py bhi ise use karta hai.
@@ -438,11 +528,14 @@ async def _issue_warning(update: Update, context: ContextTypes.DEFAULT_TYPE, tar
     db.incr_stat("warnings")
     limit = DEFAULT_WARNING_LIMIT  # config.py se (DB ki purani value ignore)
  
+    # Limit poori hone par user restrict ho jata hai (count 0) -> us message par buttons nahi
+    markup = _warning_keyboard(target.id, count, limit) if count < limit else None
     try:
         await send_photo_or_text(
             context, chat.id, WARNING_IMAGE,
             _warning_text(context, target, warned_by, reason, count, limit),
             parse_mode=ParseMode.HTML,
+            reply_markup=markup,
         )
     except Exception:
         # HTML me koi dikkat aayi to purana simple text bhej do, warning kabhi miss nahi hogi
@@ -450,6 +543,7 @@ async def _issue_warning(update: Update, context: ContextTypes.DEFAULT_TYPE, tar
         await send_photo_or_text(
             context, chat.id, WARNING_IMAGE,
             t(lang, "warning_issued", name=target.full_name, count=count, limit=limit, reason=reason),
+            reply_markup=markup,
         )
     await send_log(context, chat.id, t(lang, "log_warning", name=target.full_name, count=count, limit=limit, reason=reason))
  
