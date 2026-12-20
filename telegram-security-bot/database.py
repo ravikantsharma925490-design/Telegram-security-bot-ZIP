@@ -430,6 +430,21 @@ def add_warning(chat_id, user_id):
     return doc["count"]
  
  
+def get_warning_count(chat_id, user_id):
+    doc = _db.warnings.find_one({"chat_id": chat_id, "user_id": user_id})
+    return doc["count"] if doc else 0
+
+
+def remove_warning(chat_id, user_id):
+    """Ek warning kam karta hai. Naya count return karta hai; warning hi nahi bachi to None."""
+    doc = _db.warnings.find_one_and_update(
+        {"chat_id": chat_id, "user_id": user_id, "count": {"$gt": 0}},
+        {"$inc": {"count": -1}},
+        return_document=True,  # pymongo ReturnDocument.AFTER
+    )
+    return doc["count"] if doc else None
+
+
 def reset_warnings(chat_id, user_id):
     _db.warnings.delete_one({"chat_id": chat_id, "user_id": user_id})
  
